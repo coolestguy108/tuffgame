@@ -1,0 +1,633 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>3D Car Game</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Great+Vibes&display=swap" rel="stylesheet">
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #000; }
+        canvas { display: block; }
+        #info {
+            position: absolute;
+            top: 10px;
+            width: 100%;
+            text-align: center;
+            color: white;
+            font-family: Arial, sans-serif;
+            font-size: 24px;
+            text-shadow: 2px 2px 4px #000000;
+        }
+        #countdown {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            font-size: 15vw;
+            color: gold;
+            font-family: Arial, sans-serif;
+            font-weight: bold;
+            text-shadow: 5px 5px 10px #000;
+            z-index: 101;
+            display: none; /* Hidden by default */
+        }
+        #endScreen {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background-color: transparent; /* No more red overlay */
+            display: none; /* Initially hidden */
+            justify-content: center;
+            align-items: center;
+            flex-direction: column;
+            z-index: 100;
+            border: 8px dashed gold;
+            box-shadow: 0 0 20px 10px rgba(255, 215, 0, 0.5);
+            overflow: hidden; /* Hide overflowing decorations */
+        }
+
+        #endText {
+            font-family: 'Great Vibes', cursive;
+            font-size: 12vw;
+            color: #ff0000;
+            text-shadow: 3px 3px 6px #000;
+        }
+        #restartButton {
+            margin-top: 20px;
+            padding: 15px 30px;
+            font-size: 24px;
+            font-family: Arial, sans-serif;
+            color: white;
+            background-color: #228B22; /* More festive green */
+            border: none;
+            border-radius: 8px;
+            cursor: pointer;
+            box-shadow: 0 4px 8px rgba(0,0,0,0.3);
+        }
+    </style>
+</head>
+<body>
+    <div id="info">Run from the Santas! Use WASD keys to drive.</div>
+    <div id="countdown">15</div>
+    <div id="endScreen">
+        <div id="endText">You Were Caught!</div>
+        <button id="restartButton">Play Again</button>
+    </div>
+    <script type="module">
+        // Import necessary three.js components
+        import * as THREE from 'https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.module.js';
+
+        let scene, camera, renderer, car, rearCamera;
+        const santas = [];
+        const santaAnatomy = [];
+
+        let carSpeed = 0;
+        let carRotation = 0;
+        const maxSpeed = 3.0;
+        const acceleration = 0.008; 
+        const deceleration = 0.005; // Further reduced for even slower braking
+        const friction = 0.005;
+        const maxTurnSpeed = 0.02; // Turn speed at low speeds
+        const minTurnSpeed = 0.006; // Turn speed at max speed
+        const CAR_LAYER = 1; // A new layer for the car, so the rear-view mirror can ignore it
+        const mapSize = 600; // The size of the repeating map area
+        const trees = []; // Array to hold tree objects
+        
+        let gameOver = false;
+        let santaReleased = false; // New flag to control Santa
+        let santaInstantTurnTimers = new Array(20).fill(0); // Timer for the 5-second instant turn
+        let lastTime = performance.now(); // For delta time calculation
+        let explosionParticles, explosionLight;
+        const particleData = []; // Store individual particle data
+        let santaEndgameTargets = [];
+
+        // Keyboard state
+        const keys = {
+            w: false,
+            a: false,
+            s: false,
+            d: false
+        };
+
+        // Initialize the scene, camera, and renderer
+        function init() {
+            // Scene setup
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0x87ceeb); // Sky blue background
+            scene.fog = new THREE.Fog(0x87ceeb, 1, mapSize / 2); // Fog distance based on map size
+
+            // Camera setup
+            camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 2000); // Increased view distance
+            camera.position.set(0, 5, -10);
+            camera.lookAt(0, 0, 0);
+            camera.layers.enable(CAR_LAYER); // The camera sees layer 0 by default, so we just enable the car's layer
+
+            // Renderer setup
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.shadowMap.enabled = true; // Enable shadows
+            document.body.appendChild(renderer.domElement);
+
+            // Lighting
+            const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+            scene.add(ambientLight);
+
+            const directionalLight = new THREE.DirectionalLight(0xffffff, 0.8);
+            directionalLight.position.set(50, 50, 50);
+            directionalLight.castShadow = true;
+            directionalLight.shadow.mapSize.width = 2048;
+            directionalLight.shadow.mapSize.height = 2048;
+            scene.add(directionalLight);
+
+
+            // Create the ground
+            const groundGeometry = new THREE.PlaneGeometry(mapSize, mapSize);
+            const groundMaterial = new THREE.MeshLambertMaterial({ color: 0x4CAF50 }); // Grassy green
+            const ground = new THREE.Mesh(groundGeometry, groundMaterial);
+            ground.rotation.x = -Math.PI / 2;
+            ground.receiveShadow = true;
+            scene.add(ground);
+
+            // Create the car, santa
+            createCar();
+            for (let i = 0; i < 20; i++) {
+                createSanta(i);
+            }
+            createExplosionEffect();
+
+            // Add some obstacles/scenery
+            for (let i = 0; i < 100; i++) {
+                createTree();
+            }
+
+            // Event Listeners for keyboard controls
+            window.addEventListener('keydown', onKeyDown);
+            window.addEventListener('keyup', onKeyUp);
+            window.addEventListener('resize', onWindowResize);
+            document.getElementById('restartButton').addEventListener('click', () => location.reload());
+
+            startCountdown();
+
+            // Start the animation loop
+            animate();
+        }
+        
+        function startCountdown() {
+            const countdownElement = document.getElementById('countdown');
+            countdownElement.style.display = 'block';
+            let count = 15;
+            countdownElement.textContent = count;
+
+            const interval = setInterval(() => {
+                count--;
+                if (count > 0) {
+                    countdownElement.textContent = count;
+                } else if (count === 0) {
+                    countdownElement.textContent = 'GO!';
+                } else {
+                    clearInterval(interval);
+                    countdownElement.style.display = 'none';
+                    santaReleased = true; // Release Santa!
+                }
+            }, 1000);
+        }
+
+        // Function to create the car model
+        function createCar() {
+            car = new THREE.Group();
+            scene.add(car);
+
+            // Car Body
+            const bodyGeometry = new THREE.BoxGeometry(2, 0.8, 4);
+            const bodyMaterial = new THREE.MeshLambertMaterial({ color: 0xff0000 });
+            const carBody = new THREE.Mesh(bodyGeometry, bodyMaterial);
+            carBody.castShadow = true;
+            carBody.layers.set(CAR_LAYER);
+            car.add(carBody);
+
+            // Car Roof
+            const roofGeometry = new THREE.BoxGeometry(1.8, 0.6, 2.5);
+            const roofMaterial = new THREE.MeshLambertMaterial({ color: 0xff0000 });
+            const carRoof = new THREE.Mesh(roofGeometry, roofMaterial);
+            carRoof.position.y = 0.7;
+            carRoof.castShadow = true;
+            carRoof.layers.set(CAR_LAYER);
+            car.add(carRoof);
+
+            // Wheels
+            const wheelGeometry = new THREE.CylinderGeometry(0.4, 0.4, 0.3, 32);
+            const wheelMaterial = new THREE.MeshLambertMaterial({ color: 0x111111 });
+
+            const wheels = [];
+            for (let i = 0; i < 4; i++) {
+                const wheel = new THREE.Mesh(wheelGeometry, wheelMaterial);
+                wheel.castShadow = true;
+                wheel.rotation.z = Math.PI / 2;
+                wheel.layers.set(CAR_LAYER);
+                wheels.push(wheel);
+                car.add(wheel);
+            }
+            wheels[0].position.set(1.1, -0.2, 1.3);
+            wheels[1].position.set(-1.1, -0.2, 1.3);
+            wheels[2].position.set(1.1, -0.2, -1.3);
+            wheels[3].position.set(-1.1, -0.2, -1.3);
+
+            // Rear-view camera setup
+            rearCamera = new THREE.PerspectiveCamera(70, 1, 0.1, 500);
+            rearCamera.position.set(0, 1.2, -0.5);
+            rearCamera.layers.set(0);
+            car.add(rearCamera);
+        }
+
+        function createSanta(index) {
+            const santa = new THREE.Group();
+
+            const placeholderMaterial = new THREE.MeshLambertMaterial({ color: 0x333333 });
+
+            const torso = new THREE.Mesh(new THREE.BoxGeometry(2, 3, 1.5), placeholderMaterial);
+            torso.position.y = 3;
+            torso.castShadow = true;
+            torso.name = "torso";
+            santa.add(torso);
+            
+            const head = new THREE.Mesh(new THREE.BoxGeometry(1.5, 1.5, 1.5), placeholderMaterial);
+            head.position.y = 5.25;
+            head.castShadow = true;
+            santa.add(head);
+
+            const hat = new THREE.Mesh(new THREE.ConeGeometry(1, 2, 16), placeholderMaterial);
+            hat.position.y = 6.5;
+            santa.add(hat);
+
+            const legs = { left: new THREE.Group(), right: new THREE.Group() };
+            const legGeo = new THREE.BoxGeometry(0.8, 2.5, 0.8);
+            const bootGeo = new THREE.BoxGeometry(0.8, 0.5, 1.2);
+            
+            const leftLeg = new THREE.Mesh(legGeo, placeholderMaterial);
+            const leftBoot = new THREE.Mesh(bootGeo, placeholderMaterial);
+            leftLeg.position.y = -1.25;
+            leftBoot.position.set(0, -2.5, 0.2);
+            legs.left.add(leftLeg, leftBoot);
+            legs.left.position.set(-0.6, 1.5, 0);
+            
+            const rightLeg = new THREE.Mesh(legGeo, placeholderMaterial);
+            const rightBoot = new THREE.Mesh(bootGeo, placeholderMaterial);
+            rightLeg.position.y = -1.25;
+            rightBoot.position.set(0, -2.5, 0.2);
+            legs.right.add(rightLeg, rightBoot);
+            legs.right.position.set(0.6, 1.5, 0);
+
+            santa.add(legs.left, legs.right);
+
+            const arms = { left: new THREE.Group(), right: new THREE.Group() };
+            const armGeo = new THREE.BoxGeometry(0.7, 2.2, 0.7);
+            const handGeo = new THREE.BoxGeometry(0.7, 0.7, 0.7);
+
+            const leftArm = new THREE.Mesh(armGeo, placeholderMaterial);
+            const leftHand = new THREE.Mesh(handGeo, placeholderMaterial);
+            leftArm.position.y = -1.1;
+            leftHand.position.y = -2.2;
+            arms.left.add(leftArm, leftHand);
+            arms.left.position.set(-1.35, 4, 0);
+
+            const rightArm = new THREE.Mesh(armGeo, placeholderMaterial);
+            const rightHand = new THREE.Mesh(handGeo, placeholderMaterial);
+            rightArm.position.y = -1.1;
+            rightHand.position.y = -2.2;
+            arms.right.add(rightArm, rightHand);
+            arms.right.position.set(1.35, 4, 0);
+            santa.add(arms.left, arms.right);
+            
+            const textureLoader = new THREE.TextureLoader();
+            textureLoader.setCrossOrigin('anonymous');
+            textureLoader.load(
+                'https://media.tenor.com/G9wuRNtNQBcAAAAe/freaky-face-toungue-out.png',
+                function(texture) {
+                    const faceMaterial = new THREE.MeshLambertMaterial({ map: texture });
+                    santa.traverse(function(child) {
+                        if (child instanceof THREE.Mesh) {
+                            child.material = faceMaterial;
+                        }
+                    });
+                },
+                undefined,
+                function(err) {
+                    console.error('Error loading the Santa face texture.');
+                }
+            );
+
+            // Spawn in a circle
+            const totalSantas = 20;
+            const spawnRadius = 70; // Ensures Santas are > 20 units apart
+            const angle = (index / totalSantas) * Math.PI * 2;
+            santa.position.set(Math.sin(angle) * spawnRadius, 1.25, Math.cos(angle) * spawnRadius);
+            
+            scene.add(santa);
+            santas.push(santa);
+            santaAnatomy.push({ legs, arms });
+        }
+
+        function createExplosionEffect() {
+            const particleCount = 800;
+            const particles = new THREE.BufferGeometry();
+            const positions = new Float32Array(particleCount * 3);
+            const colors = new Float32Array(particleCount * 3);
+            const fireColors = [ new THREE.Color(0xffff00), new THREE.Color(0xffa500), new THREE.Color(0xff0000) ];
+            const smokeColors = [ new THREE.Color(0x222222), new THREE.Color(0x555555) ];
+
+            for (let i = 0; i < particleCount; i++) {
+                positions[i * 3] = positions[i * 3 + 1] = positions[i * 3 + 2] = 0;
+                let color, velocity, lifespan;
+                if (Math.random() > 0.4) {
+                    color = fireColors[Math.floor(Math.random() * fireColors.length)];
+                    velocity = new THREE.Vector3((Math.random() - 0.5) * 3, (Math.random() - 0.5) * 3, (Math.random() - 0.5) * 3);
+                    lifespan = Math.random() * 60 + 30;
+                } else {
+                    color = smokeColors[Math.floor(Math.random() * smokeColors.length)];
+                    velocity = new THREE.Vector3((Math.random() - 0.5) * 0.8, Math.random() * 1.5, (Math.random() - 0.5) * 0.8);
+                    lifespan = Math.random() * 120 + 120;
+                }
+                colors[i * 3] = color.r; colors[i * 3 + 1] = color.g; colors[i * 3 + 2] = color.b;
+                particleData.push({ velocity, lifespan, age: 0 });
+            }
+            particles.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+            particles.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+            const particleMaterial = new THREE.PointsMaterial({ size: 0.6, transparent: true, vertexColors: true });
+            explosionParticles = new THREE.Points(particles, particleMaterial);
+            explosionLight = new THREE.PointLight(0xffaa33, 0, 150, 2);
+        }
+
+        function triggerGameOver() {
+            if (gameOver) return;
+            gameOver = true;
+            carSpeed = 0;
+            
+            car.visible = false;
+            
+            const explosionPosition = car.position.clone();
+            explosionParticles.position.copy(explosionPosition);
+            scene.add(explosionParticles);
+            explosionLight.position.copy(explosionPosition);
+            explosionLight.intensity = 5;
+            scene.add(explosionLight);
+
+            // Calculate endgame positions for Santas in a circle
+            const totalSantas = santas.length;
+            const circleRadius = 20; // A radius that ensures they are spaced out
+            for (let i = 0; i < totalSantas; i++) {
+                const angle = (i / totalSantas) * Math.PI * 2;
+                const targetX = explosionPosition.x + Math.sin(angle) * circleRadius;
+                const targetZ = explosionPosition.z + Math.cos(angle) * circleRadius;
+                santaEndgameTargets.push(new THREE.Vector3(targetX, 1.25, targetZ)); 
+            }
+
+            document.getElementById('endScreen').style.display = 'flex';
+        }
+
+        function createTree() {
+            const tree = new THREE.Group();
+            const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.3, 2, 8), new THREE.MeshLambertMaterial({ color: 0x8B4513 }));
+            trunk.castShadow = true; trunk.position.y = 1; tree.add(trunk);
+            const leaves = new THREE.Mesh(new THREE.ConeGeometry(1.5, 4, 12), new THREE.MeshLambertMaterial({ color: 0x006400 }));
+            leaves.castShadow = true; leaves.position.y = 3; tree.add(leaves);
+            tree.position.set((Math.random() - 0.5) * mapSize, 0, (Math.random() - 0.5) * mapSize);
+            scene.add(tree);
+            trees.push(tree);
+        }
+
+        function onKeyDown(event) { if (keys.hasOwnProperty(event.key.toLowerCase())) keys[event.key.toLowerCase()] = true; }
+        function onKeyUp(event) { if (keys.hasOwnProperty(event.key.toLowerCase())) keys[event.key.toLowerCase()] = false; }
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            const now = performance.now();
+            const deltaTime = now - lastTime;
+            lastTime = now;
+
+            if (!gameOver) {
+                updateCarMovement();
+                santas.forEach((santa, index) => {
+                    updateSantaMovement(santa, index, deltaTime, now);
+                });
+                updateScenery();
+            } else { 
+                santas.forEach((santa, index) => {
+                    updateSantaDance(santa, index, now);
+                });
+                updateExplosion();
+            }
+
+            updateCamera(); // Always update camera
+
+            renderer.setScissorTest(false);
+            renderer.setViewport(0, 0, window.innerWidth, window.innerHeight);
+            renderer.render(scene, camera);
+            
+            // Only render mirror if game is not over
+            if (!gameOver) {
+                const mirrorWidth = window.innerWidth / 4;
+                const mirrorHeight = window.innerHeight / 5;
+                const mirrorX = (window.innerWidth - mirrorWidth) / 2;
+                const mirrorY = window.innerHeight - mirrorHeight - 10;
+                renderer.setScissorTest(true);
+                renderer.setScissor(mirrorX, mirrorY, mirrorWidth, mirrorHeight);
+                renderer.setViewport(mirrorX, mirrorY, mirrorWidth, mirrorHeight);
+                rearCamera.aspect = mirrorWidth / mirrorHeight;
+                rearCamera.updateProjectionMatrix();
+                renderer.render(scene, rearCamera);
+            }
+        }
+        
+        function updateScenery() {
+            const wrapDist = mapSize / 2;
+            trees.forEach(tree => {
+                if (car.position.x - tree.position.x > wrapDist) tree.position.x += mapSize;
+                else if (car.position.x - tree.position.x < -wrapDist) tree.position.x -= mapSize;
+                if (car.position.z - tree.position.z > wrapDist) tree.position.z += mapSize;
+                else if (car.position.z - tree.position.z < -wrapDist) tree.position.z -= mapSize;
+            });
+        }
+
+        function updateExplosion() {
+            const positions = explosionParticles.geometry.attributes.position.array;
+            const originalColors = explosionParticles.geometry.attributes.color.array;
+            const newColors = new Float32Array(originalColors.length);
+            for (let i = 0; i < particleData.length; i++) {
+                const data = particleData[i], index = i * 3;
+                if (data.age < data.lifespan) {
+                    data.age++;
+                    positions[index] += data.velocity.x;
+                    positions[index + 1] += data.velocity.y;
+                    positions[index + 2] += data.velocity.z;
+                    data.velocity.y -= 0.02;
+                    data.velocity.multiplyScalar(0.97);
+                    const fade = Math.max(0, 1 - (data.age / data.lifespan));
+                    newColors[index] = originalColors[index] * fade;
+                    newColors[index + 1] = originalColors[index + 1] * fade;
+                    newColors[index + 2] = originalColors[index + 2] * fade;
+                }
+            }
+            explosionParticles.geometry.setAttribute('color', new THREE.BufferAttribute(newColors, 3));
+            explosionParticles.geometry.attributes.position.needsUpdate = true;
+            if (explosionLight && explosionLight.intensity > 0) {
+                explosionLight.intensity -= 0.15;
+            } else if (explosionLight) { scene.remove(explosionLight); }
+        }
+        
+        function updateSantaDance(santa, index, time) {
+            if (!santa) return;
+
+            const anatomy = santaAnatomy[index];
+            if (!anatomy) return;
+
+            // --- Endgame Movement to Circle Position ---
+            const targetPosition = santaEndgameTargets[index];
+            if (targetPosition) {
+                // Manually lerp X and Z to avoid conflict with dance's Y animation
+                santa.position.x += (targetPosition.x - santa.position.x) * 0.02;
+                santa.position.z += (targetPosition.z - santa.position.z) * 0.02;
+            }
+
+            santa.lookAt(new THREE.Vector3(camera.position.x, santa.position.y, camera.position.z));
+            const torso = santa.getObjectByName("torso");
+            const danceSpeed = 6;
+            const danceTime = time / 1000 * danceSpeed;
+
+            // Reset rotations before applying new dance frame
+            if (torso) torso.rotation.set(0,0,0);
+            anatomy.arms.left.rotation.set(0,0,0);
+            anatomy.arms.right.rotation.set(0,0,0);
+            anatomy.legs.left.rotation.set(0,0,0);
+            anatomy.legs.right.rotation.set(0,0,0);
+            anatomy.legs.left.position.z = 0;
+            anatomy.legs.right.position.z = 0;
+
+            // --- New Squat and Torso Twist Dance ---
+            const squatAmount = 1.0; // How low they squat
+            const squatPhase = (Math.sin(danceTime) + 1) / 2; // Smooth 0 to 1 oscillation
+            santa.position.y = 1.25 - squatPhase * squatAmount;
+            
+            // Bend the knees
+            const kneeBendAmount = Math.PI / 2.5;
+            anatomy.legs.left.rotation.x = squatPhase * kneeBendAmount;
+            anatomy.legs.right.rotation.x = squatPhase * kneeBendAmount;
+
+            // Torso rotation
+            if (torso) {
+                const torsoRotationAmount = Math.PI / 3;
+                torso.rotation.x = Math.sin(danceTime * 2) * torsoRotationAmount;
+            }
+
+            // Keep arms out to the side
+            anatomy.arms.left.rotation.z = Math.PI / 8;
+            anatomy.arms.right.rotation.z = -Math.PI / 8;
+        }
+
+        function updateSantaMovement(santa, index, deltaTime, time) {
+            if (!car || !santa || gameOver || !santaReleased) return;
+
+            const anatomy = santaAnatomy[index];
+            const sprintSpeed = 15;
+            const swingAmount = Math.PI / 3;
+            const bobAmount = 0.1;
+            const animTime = time / 1000 * sprintSpeed;
+            anatomy.legs.left.rotation.x = Math.sin(animTime) * swingAmount;
+            anatomy.legs.right.rotation.x = Math.sin(animTime + Math.PI) * swingAmount;
+            anatomy.arms.left.rotation.x = Math.sin(animTime + Math.PI) * swingAmount;
+            anatomy.arms.right.rotation.x = Math.sin(animTime) * swingAmount;
+            santa.position.y = 1.25 + Math.sin(animTime * 2) * bobAmount;
+
+            santaInstantTurnTimers[index] += deltaTime;
+            
+            const direction = car.position.clone().sub(santa.position);
+            direction.y = 0; 
+            const targetAngle = Math.atan2(direction.x, direction.z);
+
+            let didInstantTurn = false;
+            if (santaInstantTurnTimers[index] > 5000) {
+                santa.rotation.y = targetAngle;
+                santaInstantTurnTimers[index] = 0;
+                didInstantTurn = true;
+            }
+
+            if (!didInstantTurn) {
+                const santaTurnRate = 0.02;
+                let angleDifference = targetAngle - santa.rotation.y;
+                while (angleDifference > Math.PI) angleDifference -= 2 * Math.PI;
+                while (angleDifference < -Math.PI) angleDifference += 2 * Math.PI;
+                santa.rotation.y += angleDifference * santaTurnRate;
+            }
+
+            const santaMaxSpeed = 3.0;
+            santa.position.x += santaMaxSpeed * Math.sin(santa.rotation.y);
+            santa.position.z += santaMaxSpeed * Math.cos(santa.rotation.y);
+
+            const wrapDist = mapSize / 2;
+            if (santa.position.x > wrapDist) santa.position.x = -wrapDist;
+            if (santa.position.x < -wrapDist) santa.position.x = wrapDist;
+            if (santa.position.z > wrapDist) santa.position.z = -wrapDist;
+            if (santa.position.z < -wrapDist) santa.position.z = wrapDist;
+            
+            if (santa.position.distanceTo(car.position) < 4) triggerGameOver();
+        }
+
+        function updateCarMovement() {
+            if (carSpeed > 0) carSpeed -= friction;
+            else if (carSpeed < 0) carSpeed += friction;
+            if (keys.w) {
+                const accelFactor = Math.max(0, 1 - (carSpeed / maxSpeed));
+                carSpeed += acceleration * accelFactor;
+            }
+            if (keys.s) {
+                if (carSpeed > 0) carSpeed -= deceleration;
+                else carSpeed -= acceleration;
+            }
+            if (Math.abs(carSpeed) < friction) carSpeed = 0;
+            carSpeed = Math.max(-maxSpeed / 2, Math.min(maxSpeed, carSpeed));
+            if (carSpeed !== 0) {
+                const turnDirection = keys.a ? 1 : (keys.d ? -1 : 0);
+                const speedRatio = Math.abs(carSpeed) / maxSpeed;
+                const turnFactor = Math.pow(1 - speedRatio, 1.5); 
+                const currentTurnSpeed = minTurnSpeed + (maxTurnSpeed - minTurnSpeed) * turnFactor;
+                carRotation += turnDirection * currentTurnSpeed * Math.sign(carSpeed);
+            }
+            car.rotation.y = carRotation;
+            car.position.x += carSpeed * Math.sin(car.rotation.y);
+            car.position.z += carSpeed * Math.cos(car.rotation.y);
+            
+            const wrapDist = mapSize / 2;
+            if (car.position.x > wrapDist) car.position.x = -wrapDist;
+            if (car.position.x < -wrapDist) car.position.x = wrapDist;
+            if (car.position.z > wrapDist) car.position.z = -wrapDist;
+            if (car.position.z < -wrapDist) car.position.z = wrapDist;
+        }
+
+        function updateCamera() {
+            if (gameOver) {
+                const desiredPosition = explosionParticles.position.clone().add(new THREE.Vector3(0, 20, -25));
+                camera.position.lerp(desiredPosition, 0.05);
+                camera.lookAt(explosionParticles.position);
+            } else {
+                const cameraOffset = new THREE.Vector3(0, 5, -10);
+                cameraOffset.applyAxisAngle(new THREE.Vector3(0, 1, 0), car.rotation.y);
+                const desiredCameraPosition = car.position.clone().add(cameraOffset);
+                camera.position.lerp(desiredCameraPosition, 0.1);
+                camera.lookAt(car.position);
+            }
+        }
+
+        init();
+    </script>
+</body>
+</html>
+
+
